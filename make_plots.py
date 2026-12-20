@@ -1,351 +1,124 @@
+"""
+The house style (rlplot's: open axes, a light grid under the data, a frameless legend) and line plots of a W&B chart
+export ("Step", then "<run name> - <key>" columns; see wandb_export.py).
 
+    df = pd.read_csv("data/sac.csv")
+    fig, ax = plt.subplots(figsize=(8, 5))
+    jobs = get_jobs(df, " - charts/episodic_return")                      # the runs (seeds) in the export
+    add_plot(ax, df, " - charts/episodic_return", "SAC", jobs, color="#386cb0")
+    render_plot(ax, fig, "SAC on Humanoid", ylabel="Return", outpath="data/sac_humanoid")
 
-import numpy as np
+add_plot draws the mean over the jobs with seaborn's 95% band. For sparse metrics (a success rate per round), use
+res=1, global_key="Step", dropna=True. For rliable's aggregates over tasks, use rl_plots.py.
+"""
+import re
+
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
-import seaborn as sns; sns.set(font_scale=1.2)
+import seaborn as sns
+from rlplot.plot_utils import _annotate_and_decorate_axis
 
-colors = {'$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (best)': '#bf5b17',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (recent)' : '#386cb0',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (best) w RND': '#B6992D',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (recent) w RND': '#7fc97f',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (best) w ResNet': "#beaed4",
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (recent) w ResNet': "#ffff99",
+sns.set_theme(style="white", font_scale=1.2)
 
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (avg)' : '#666666',
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (deterministic)': '#f0027f',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0)$ (best)': '#A0CBE8',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0)$ (recent)' : "#C36FC3",
-          '$V^{ \\hat{\\pi}^{*} }(s_0)$ (replay)': '#E15759',
-          '$V^{ \\hat{\\pi}^{*} }(s_0)$ (top replay)': "#651275",
 
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (avg) w RND': '#666666',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0)$ (best) w RND': '#B6992D',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0)$ (recent) w RND': '#7fc97f',
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (avg) w ResNet': "#666666",
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0)$ (best) w ResNet': "#beaed4",
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0)$ (recent) w ResNet': "#ffff99",
+def get_jobs(df, key):
+    """The run names with a '<run><key>' column (W&B's '<run><key>__MIN' and __MAX columns don't end in key)."""
+    return [c[:-len(key)] for c in df.columns if c.endswith(key)]
 
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (avg) w top10': "#666666",
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0)$ (best) w top10': "#beaed4",
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0)$ (recent) w top10': "#ffff99",
 
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (avg) w top20': "#103C43",
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0)$ (best) w top20': '#B6992D',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0)$ (recent) w top20': '#7fc97f',
-          
-         }
-linestyle = {'$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (best)': '-',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (recent)': '-',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (best) w RND': '--',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (recent) w RND': '--',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (best) w ResNet': "--",
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0) - V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (recent) w ResNet': "--",
+def get_tasks(df, prefix=" - success_rate/"):
+    """The task names in the '<run><prefix><task>' columns, in natural order (task_2 before task_10), leaving out
+    W&B's __MIN/__MAX columns."""
+    tasks = {c.split(prefix, 1)[1] for c in df.columns if prefix in c and "__M" not in c}
+    return sorted(tasks, key=lambda t: [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", t)])
 
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (avg)': '-',
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (deterministic)': '--',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0)$ (best)' : '-',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0)$ (recent)': '-',
-          '$V^{ \\hat{\\pi}^{*} }(s_0)$ (replay)': '--',
-          '$V^{ \\hat{\\pi}^{*} }(s_0)$ (top replay)': ':',
 
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (avg) w RND': '--',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0)$ (best) w RND': '--',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0)$ (recent) w RND': '--',
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (avg) w ResNet': '--',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0)$ (best) w ResNet': '--',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0)$ (recent) w ResNet': '--',
+def window_means(values, res):
+    """The means of consecutive windows of res values; a partial last window is dropped."""
+    values = np.asarray(values, dtype=float)
+    n = len(values) // res * res
+    return values[:n].reshape(-1, res).mean(axis=1)
 
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (avg) w top10': '--',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0)$ (best) w top10': '--',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0)$ (recent) w top10': '--',
 
-          '$V^{ \\hat{\\pi}^{\\theta} }(s_0)$ (avg) w top20': '-.',
-          '$V^{ \\hat{\\pi}^{*}_{ D_{\\infty} } }(s_0)$ (best) w top20': '-.',
-          '$V^{ \\hat{\\pi}^{*}_{D} }(s_0)$ (recent) w top20': '-.',
+def get_data_frame(df, key, jobs, res=10, global_key=None, key_suffix=" - global_step", dropna=False):
+    """
+    Every job's (step, value) rows for one key, averaged over windows of res rows: the long table that sns.lineplot
+    averages over jobs. A job's steps are its own step column, job + key_suffix, or global_key if given.
 
-         }
-def plotsns_smoothed(ax, s, df, label, title=None, ylabel=None, res=1):
-    data = list(df[s])
-    s = s.split('/')[-1]
-    data = pd.DataFrame([(i//res*res, data[i]) for i in range(len(data))])
-    data = data.rename(columns={1: s, 0: 'Episodes'})
-    ax = sns.lineplot(x='Episodes', y=s, data=data, label=label, ax=ax, legend=False,  c=colors[label])
+    :param dropna: keep only the rows where the job logged the key, at their logged steps (sparse metrics, or jobs of
+                   different lengths in one CSV). Without it every row is kept and gaps take the previous value; row i
+                   of a job is at step i * (its last step / last row), and each window is drawn at the jobs' mean
+                   step, so seaborn averages the jobs there.
+    """
+    def steps_of(job):
+        return df[global_key or job + key_suffix]
 
-    if title is not None:
-        ax.set_title(title)
+    if dropna:
+        tables = []
+        for job in jobs:
+            logged = pd.DataFrame({0: steps_of(job), 1: df[job + key]}).dropna()
+            tables.append(pd.DataFrame({0: window_means(logged[0], res), 1: window_means(logged[1], res)}))
+        return pd.concat(tables, ignore_index=True)
+
+    rows = np.arange(len(df))
+    last_steps = [steps_of(job).ffill().iloc[-1] for job in jobs]
+    steps = np.mean([window_means(rows * last / rows[-1], res) for last in last_steps], axis=0)
+    return pd.concat([pd.DataFrame({0: steps, 1: window_means(df[job + key].ffill().bfill(), res)}) for job in jobs],
+                     ignore_index=True)
+
+
+def add_plot(ax, df, key, label, jobs, color, res=10, lw=3, linestyle="-", marker=None, global_key=None,
+             key_suffix=" - global_step", dropna=False):
+    """
+    One method: the mean of its jobs (seeds) for one key, with seaborn's 95% band, as faint as rlplot's.
+
+    :param marker: a marker on each point, for sparse metrics, e.g. "o"
+    The other parameters are get_data_frame's.
+    """
+    data = get_data_frame(df, key, jobs, res, global_key, key_suffix, dropna).rename(columns={0: "Steps", 1: label})
+    sns.lineplot(data=data, x="Steps", y=label, ax=ax, label=label, color=color, linewidth=lw, linestyle=linestyle,
+                 marker=marker, markeredgecolor="white", err_kws={"alpha": 0.1})
+
+
+def render_plot(ax, fig, title, ylabel="Return", xlabel="Steps", outpath=None, show=True, sci_x=True,
+                legend_loc="best"):
+    """
+    Finish a figure in the house style and save it as .svg, .png and .pdf.
+
+    :param title: the figure's title; also its file name, data/<title>, unless outpath is given
+    :param outpath: the path to save to, without the extension
+    :param show: plt.show() before saving
+    :param sci_x: scientific notation on the x axis (off for small counts, e.g. rounds)
+    :param legend_loc: where the legend goes, or "outside" for beside the plot (always, with more than 4 entries)
+    """
+    if sci_x:
+        ax.ticklabel_format(axis="x", style="sci", scilimits=(0, 3))
+    _annotate_and_decorate_axis(ax, xlabel=xlabel, ylabel=ylabel, labelsize=18, ticklabelsize=14, legend=False)
+    flush_axes(ax)
+    ax.set_title(title, fontsize=20)
+    if legend_loc == "outside" or len(ax.get_legend_handles_labels()[0]) > 4:
+        legend = ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1), frameon=False, handlelength=1.5, fontsize=16)
+        fig.canvas.draw()  # widen the figure by the legend, so the plot keeps its size
+        fig.set_figwidth(fig.get_figwidth() + legend.get_window_extent().width / fig.dpi)
     else:
-        ax.set_title(s)
-
-    if ylabel is not None:
-        ax.set_ylabel(ylabel)
-
-def plotsns(ax, s, df, label, title=None, ylabel=None, res=1):
-    data = list(df[s])
-    data = (np.cumsum(data)[res:]-np.cumsum(data)[:-res]) / res
-    s = s.split('/')[-1]
-    data = pd.DataFrame([(i, data[i]) for i in range(len(data))])
-    data = data.rename(columns={1: s, 0: 'Episodes'})
-    ax = sns.lineplot(x='Episodes', y=s, data=data, label=label, ax=ax, legend=False, c=colors[label])
-    #print(ax.lines)
-    ax.lines[-1].set_linestyle(linestyle[label])
-    #print(\label\, label,linestyle[label] )
-    if title is not None:
-        ax.set_title(title)
-    else:
-        ax.set_title(s)
-
-    if ylabel is not None:
-        ax.set_ylabel(ylabel)
-        
-    ax.ticklabel_format(axis= 'x', style='sci', scilimits=(0,3))
-    #ax.set_xticklabels(ax.get_xticklabels(), fontsize=7)
-
-def save(fname):
-    plt.show()
-    '''
-    plt.savefig('{}.png'.format(fname))
-    plt.clf()
-    '''
-
-def deNan(data_):
-    data_ = data_.copy()  # ensure the array is writable
-    if np.isnan(data_[0]):
-        ## Search foreward for a value and replace the first values
-        i = 0
-        while np.isnan(data_[i]):
-            i += 1
-        data_[:i] = data_[i]
-
-    ## Repalce all NaN values with the last value
-    for i in range(len(data_)):
-        if np.isnan(data_[i]):
-            data_[i] = data_[i-1]
-    return data_
-
-def get_data_frame(df, key, res=10, jobs=None, 
-                   max=10000000000, global_key=None, scale_=None, key_suffix=" - global_step"):
-    
-    plot_data = []
-    for i in range(len(jobs)): 
-        if global_key is None:
-            key__ =   jobs[i]+key_suffix
-        else:
-            key__ =   global_key
-        len_ = min(len(df[key__]), max)
-        steps_ = range(len_)
-        steps_t = deNan(df[key__].to_numpy())[:len_]
-        if scale_ is None:
-            scale_ = steps_t[-1] / steps_[-1]
-        steps_ = np.array([np.mean(steps_[i:i+res]) for i in range(0, len(steps_)-res+1, res)])
-        data_ = df[jobs[i]+key][:max].to_numpy()
-        data_ = deNan(data_)
-        print(jobs[i]+key, data_)
-        # data_ = (np.cumsum(data_)[res:] - np.cumsum(data_)[:-res])/res
-        
-        ## Average over the last 5 values with the resulting array being one 5th shorter
-        data_ = np.array([np.mean(data_[i:i+res]) for i in range(0, len(data_)-res+1, res)])
-        # stds_ = np.array([np.std(data_[i:i+res]) for i in range(0, len(data_)-res+1, res)])
-
-
-        # plot_data.extend([(step_, val, std_) for step_, val, std_ in zip(steps_, data_, stds_)])
-        plot_data.extend([(step_, val) for step_, val in zip(steps_, data_)])
-    
-    ## Scale the steps based on the true data.
-    plot_data = [(int(step_*scale_), val) for step_, val in plot_data]
-    
-    plot_data = pd.DataFrame(plot_data)
-    
-    return plot_data
-
-## This function will process the data from a csv file, checking the colum keys and return the strings for those keys
-def get_jobs(df, tag=" - charts/global_optimality_gap"):
-    keys = []
-    for i in range(len(df.columns)):
-        key = df.columns[i]
-        if tag in key and "__MIN" not in key and "__MAX" not in key and (len(df[key]) > 10):
-            #remove the end of the key
-            key_ = key.split(tag)[0]
-            keys.append(key_)
-    return keys
-
-def add_plot(ax, df, key, label, res, jobs, color, lw, key_suffix=" - global_step"):
-    """
-    Docstring for add_plot
-    
-    :param ax: Description
-    :param df: Description
-    :param key: Description
-    :param label: Description
-    :param res: Description
-    :param jobs: Description
-    :param color: Description
-    :param lw: Description
-    """
-    plot_data = get_data_frame(df, key=key, res=res, jobs=jobs, key_suffix=key_suffix)
-    plot_data = plot_data.rename(columns={0: 'Steps', 1: label})
-    sns.lineplot(data=plot_data, x='Steps', y=label, ax=ax, label=label, c=color, linewidth=lw)
-    ax.lines[-1].set_linestyle(linestyle[label])
-
-def render_plot(ax3, fig, title):
-    """
-    Docstring for render_plot
-    
-    :param ax: plot axis
-    :param title: Description
-    """
-
-    ax3.ticklabel_format(axis= 'x', style='sci', scilimits=(0,3))
-    ## Increase fontsize of ticks
-    ax3.tick_params(axis='x', labelsize=14)
-    ax3.tick_params(axis='y', labelsize=14)
-    ax3.set(ylabel='Return')
-    ## increase fontsize of labels
-    ax3.set_ylabel('Return', fontsize=18)
-    ax3.set_title(title, fontsize=20)
-    ax3.set_xlabel('Steps', fontsize=18)
-    ## make the legend more see through
-    ax3.get_legend().get_frame().set_alpha(0.2)
-    ax3.legend(fontsize='16')
+        ax.legend(loc=legend_loc, frameon=False, handlelength=1.5, fontsize=16)
     fig.tight_layout(pad=0.5)
-    #plt.subplots_adjust(bottom=.25, wspace=.25)
-    plt.show()
-    title2 = title.replace(" ","_").replace(".","").replace("/","_")
-    fig.savefig("data/"+title2+".svg")
-    fig.savefig("data/"+title2+".png")
-    fig.savefig("data/"+title2+".pdf")
-        
-if __name__ == '__main__':
-
-    res = 50
-    fig, (ax3) = plt.subplots(1, 1, figsize=(8,5))
-    #*******************************************************************************
-    #####################
-    ##### Global Optimality #####
-    #####################
-    #*******************************************************************************
-    
-    datadir = './data/SpaceInvaders_MinAtar_global_optimality_gap.csv'
-    df = pd.read_csv(datadir)
-    title = 'Global Optimality for SpaceInvaders'
-    ax3.set_title(title)
-
-    #####################
-    ##### w/ Optimal ######
-
-    steps_ = df["Step"].to_numpy()
-    steps_ = np.array([np.mean(steps_[i:i+res]) for i in range(0, len(steps_)-res+1, res)])
-    plot_data = pd.DataFrame([(step_, 500) for step_ in steps_])
-
-    label='Oracle'
-    plot_data = plot_data.rename(columns={0: 'Steps', 1: label})
-    sns.lineplot(data=plot_data, x='Steps', y=label, ax=ax3, label=label)
-    ax3.lines[-1].set_linestyle(linestyle[label])
-
-    
-    #####################
-    ##### w/ DQN ######
-    #####################
-    
-    keys_ = ["MinAtar/SpaceInvaders-v0__dqn__1__1745789971 - charts/global_optimality_gap",
-             "MinAtar/SpaceInvaders-v0__dqn__2__1745789970 - charts/global_optimality_gap",
-             "MinAtar/SpaceInvaders-v0__dqn__3__1745789971 - charts/global_optimality_gap"]
-    plot_data = get_data_frame(df, keys=keys_, res=res)
-
-    label='DQN'
-    plot_data = plot_data.rename(columns={0: 'Steps', 1: label})
-    sns.lineplot(data=plot_data, x='Steps', y=label, ax=ax3, label=label)
-    # ax3.lines[-1].set_linestyle(linestyle[label])
-    
-    
-    # #####################
-    # ##### w/ PPO ######
-    # #####################
-    
-    keys_ = ["MinAtar/SpaceInvaders-v0__ppo__3__1745790012 - charts/global_optimality_gap",
-             "MinAtar/SpaceInvaders-v0__ppo__2__1745790012 - charts/global_optimality_gap",
-             "MinAtar/SpaceInvaders-v0__ppo__1__1745790012 - charts/global_optimality_gap"]
-    plot_data = get_data_frame(df, keys=keys_, res=res)
-
-    label='PPO'
-    plot_data = plot_data.rename(columns={0: 'Steps', 1: label} )
-    sns.lineplot(data=plot_data, x='Steps', y=label, ax=ax3, label=label)
-    # ax3.lines[-1].set_linestyle(linestyle[label])
-    
-    
-    ax3.ticklabel_format(axis= 'x', style='sci', scilimits=(0,3))
-    ax3.set(ylabel='Global Optimality Gap')
-    ax3.set(xlabel='Steps')
-    ax3.legend(fontsize='14')
-    fig.tight_layout(pad=0.5)
-    #plt.subplots_adjust(bottom=.25, wspace=.25)
-    plt.show()
-    fig.savefig("data/"+title+".svg")
-    fig.savefig("data/"+title+".png")
-    fig.savefig("data/"+title+".pdf")
+    if show:
+        plt.show()
+    if outpath is None:
+        outpath = "data/" + title.replace(" ", "_").replace(".", "").replace("/", "_")
+    save(fig, outpath)
 
 
-    fig, (ax3) = plt.subplots(1, 1, figsize=(8,5))
-    #*******************************************************************************
-    #####################
-    ##### Global Optimality #####
-    #####################
-    #*******************************************************************************
-    
-    datadir = './data/MinAtar_Asterix_global_optimality_gap.csv'
-    df = pd.read_csv(datadir)
-    title = 'Global Optimality for Asterix'
-    ax3.set_title(title)
+def flush_axes(ax):
+    """Undo rlplot's offset axes, so the grid meets them, and draw the grid under the data."""
+    for side in ("left", "bottom"):
+        ax.spines[side].set_position(("outward", 0))
+    ax.set_axisbelow(True)
 
-    #######################
-    ##### w/ Optimal ######
 
-    steps_ = df["Step"].to_numpy()
-    steps_ = np.array([np.mean(steps_[i:i+res]) for i in range(0, len(steps_)-res+1, res)])
-    plot_data = pd.DataFrame([(step_, 500) for step_ in steps_])
-
-    label='Oracle'
-    plot_data = plot_data.rename(columns={0: 'Steps', 1: label})
-    sns.lineplot(data=plot_data, x='Steps', y=label, ax=ax3, label=label)
-    ax3.lines[-1].set_linestyle(linestyle[label])
-    
-    #####################
-    ##### w/ DQN ######
-    #####################
-    
-    keys_ = ["MinAtar/Asterix-v0__dqn__1 - charts/global_optimality_gap",
-             "MinAtar/Asterix-v0__dqn__2 - charts/global_optimality_gap",
-             "MinAtar/Asterix-v0__dqn__3 - charts/global_optimality_gap"]
-    plot_data = get_data_frame(df, keys=keys_, res=res)
-
-    label='DQN'
-    plot_data = plot_data.rename(columns={0: 'Steps', 1: label})
-    sns.lineplot(data=plot_data, x='Steps', y=label, ax=ax3, label=label)
-    # ax3.lines[-1].set_linestyle(linestyle[label])
-    
-    
-    # #####################
-    # ##### w/ PPO ######
-    # #####################
-    
-    keys_ = ["MinAtar/Asterix-v0__ppo__1 - charts/global_optimality_gap",
-             "MinAtar/Asterix-v0__ppo__2 - charts/global_optimality_gap",
-             "MinAtar/Asterix-v0__ppo__3 - charts/global_optimality_gap"]
-    plot_data = get_data_frame(df, keys=keys_, res=res)
-
-    label='PPO'
-    plot_data = plot_data.rename(columns={0: 'Steps', 1: label} )
-    sns.lineplot(data=plot_data, x='Steps', y=label, ax=ax3, label=label)
-    # ax3.lines[-1].set_linestyle(linestyle[label])
-    
-    
-    ax3.ticklabel_format(axis= 'x', style='sci', scilimits=(0,3))
-    ax3.set(ylabel='Global Optimality Gap')
-    ax3.set(xlabel='Steps')
-    ax3.legend(fontsize='14')
-    fig.tight_layout(pad=0.5)
-    #plt.subplots_adjust(bottom=.25, wspace=.25)
-    plt.show()
-    fig.savefig("data/"+title+".svg")
-    fig.savefig("data/"+title+".png")
-    fig.savefig("data/"+title+".pdf")
+def save(fig, outpath):
+    """Save fig as outpath.svg, .png and .pdf (outpath without the extension)."""
+    for ext in ("svg", "png", "pdf"):
+        fig.savefig(f"{outpath}.{ext}", bbox_inches="tight")

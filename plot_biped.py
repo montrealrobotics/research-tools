@@ -1,119 +1,54 @@
 """
-sudo pip3 install pandas
-sudo pip3 install seaborn
+Biped walking (SMiRL vs ICM vs reward only) from safe.csv: one row per seed, one value per 20,000 env steps.
+Saves file0 (episodes with falls) and file1 (walk reward) as .svg/.png/.pdf.
+
+    uv run python plot_biped.py
 """
-
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'cleanrl', 'plotting'))
-from make_plots import render_plot, colors, linestyle
-
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
-import seaborn as sns; sns.set(font_scale=1.2)
+import seaborn as sns
 
-# Extend the shared dicts with biped-specific labels
-colors.update({
-    'SMiRL (ours)': 'k',
-    'SMiRL VAE (ours)': 'purple',
-    'ICM': 'b',
-    'RND': 'orange',
-    'Oracle': 'g',
-    'Reward + SMiRL (ours)': 'k',
-    'Reward + ICM': 'b',
-    'Reward': 'r',
-    'SMiRL + ICM': 'brown',
-})
-linestyle.update({
-    'SMiRL (ours)': '-',
-    'SMiRL VAE (ours)': '--',
-    'ICM': '-',
-    'RND': '--',
-    'Oracle': '--',
-    'Reward + SMiRL (ours)': '-',
-    'Reward + ICM': '-',
-    'Reward': '--',
-    'SMiRL + ICM': '-',
-})
+from make_plots import render_plot
+
+STEP = 20000  # env steps between two values of a row
+STYLE = {"Reward + SMiRL (ours)": ("k", "-"), "Reward + ICM": ("b", "-"), "Reward": ("r", "--")}
 
 
-def get_biped_data_frame(df, row_indices, col_name, res=5, step_size=20000, invert=False):
-    """Load and smooth rows from the biped CSV into a tidy DataFrame.
+def moving_average(values, res):
+    """The mean of each window of res consecutive values (sliding)."""
+    return np.convolve(values, np.ones(res) / res, mode="valid")
 
-    :param df:           pandas DataFrame loaded from safe.csv
-    :param row_indices:  list of row indices (df.iloc[i]) to concatenate as seeds
-    :param col_name:     name to give the value column
-    :param res:          smoothing window size
-    :param step_size:    env steps between each data point
-    :param invert:       if True, compute (1 - value) before smoothing (for fall rates)
+
+def add_biped_plot(ax, df, rows, label, res=5, invert=False):
+    """One method: the mean over its seeds (rows of df) with seaborn's 95% band, smoothed over res values.
+
+    :param invert: plot 1 - value (turns the episodes without falls into the episodes with them)
     """
-    data = []
-    for row_idx in row_indices:
-        bf = np.array([float(x) for x in list(df.iloc[row_idx][1:])])
-        if invert:
-            bf = 1.0 - bf
-        bf = (np.cumsum(bf)[res:] - np.cumsum(bf)[:-res]) / res
-        time = step_size
-        for val in bf:
-            data.append((time, float(val)))
-            time += step_size
-    result = pd.DataFrame(data)
-    result = result.rename(columns={0: 'Steps', 1: col_name})
-    return result
+    tables = []
+    for row in rows:
+        values = df.iloc[row, 1:].to_numpy(dtype=float)
+        values = moving_average(1 - values if invert else values, res)[1:]  # from the 2nd window, as first plotted
+        tables.append(pd.DataFrame({"Steps": STEP * np.arange(1, len(values) + 1), label: values}))
+    color, linestyle = STYLE[label]
+    sns.lineplot(data=pd.concat(tables, ignore_index=True), x="Steps", y=label, ax=ax, label=label, color=color,
+                 linestyle=linestyle)
 
 
-def add_biped_plot(ax, df, row_indices, col_name, label, res=5, step_size=20000, invert=False):
-    """Plot one condition from the biped CSV onto *ax*.
+if __name__ == "__main__":
+    df = pd.read_csv("safe.csv")
 
-    :param ax:          matplotlib Axes
-    :param df:          pandas DataFrame loaded from safe.csv
-    :param row_indices: list of row indices to use as seeds
-    :param col_name:    intermediate column name for the tidy DataFrame
-    :param label:       legend label (must be a key in colors/linestyle)
-    :param res:         smoothing window
-    :param step_size:   env steps between data points
-    :param invert:      compute (1 - value) first, for fall-rate data
-    """
-    plot_data = get_biped_data_frame(df, row_indices, col_name, res=res,
-                                     step_size=step_size, invert=invert)
-    sns.lineplot(data=plot_data, x='Steps', y=col_name, ax=ax,
-                 label=label, c=colors[label])
-    ax.lines[-1].set_linestyle(linestyle[label])
+    fig, ax = plt.subplots(figsize=(20 / 3, 5))
+    add_biped_plot(ax, df, [15, 16], "Reward + SMiRL (ours)", invert=True)
+    add_biped_plot(ax, df, [20, 21, 22], "Reward + ICM", invert=True)
+    add_biped_plot(ax, df, [11, 12], "Reward", invert=True)
+    render_plot(ax, fig, "Walk task: % Episodes w/ Falls", ylabel="% Episodes w/ Falls", xlabel="Env Steps",
+                outpath="file0", legend_loc="outside")
 
-
-if __name__ == '__main__':
-
-    df = pd.read_csv('./safe.csv')
-    res = 5
-
-    # -------------------------------------------------------------------------
-    # Figure 0 — Walk task: % Episodes w/ Falls
-    # -------------------------------------------------------------------------
-    fig, ax = plt.subplots(1, 1, figsize=(20 / 3., 5))
-
-    add_biped_plot(ax, df, row_indices=[15, 16],        col_name='Biped Falls',
-                   label='Reward + SMiRL (ours)', res=res, invert=True)
-    add_biped_plot(ax, df, row_indices=[20, 21, 22],    col_name='Biped Falls',
-                   label='Reward + ICM',           res=res, invert=True)
-    add_biped_plot(ax, df, row_indices=[11, 12],        col_name='Biped Falls',
-                   label='Reward',                 res=res, invert=True)
-
-    render_plot(ax, fig, title='Walk task: % Episodes w/ Falls',
-                ylabel='% Episodes w/ Falls', xlabel='Env Steps', outpath='file0')
-
-    # -------------------------------------------------------------------------
-    # Figure 1 — Walk task: Walk Reward
-    # -------------------------------------------------------------------------
-    fig, ax = plt.subplots(1, 1, figsize=(20 / 3., 5))
-
-    add_biped_plot(ax, df, row_indices=[25, 26, 27],    col_name='Biped Reward + SMiRL',
-                   label='Reward + SMiRL (ours)', res=res, invert=False)
-    add_biped_plot(ax, df, row_indices=[37, 38, 39],    col_name='Biped Reward + ICM',
-                   label='Reward + ICM',           res=res, invert=False)
-    add_biped_plot(ax, df, row_indices=[29, 30, 31],    col_name='Biped Reward',
-                   label='Reward',                 res=res, invert=False)
-
+    fig, ax = plt.subplots(figsize=(20 / 3, 5))
+    add_biped_plot(ax, df, [25, 26, 27], "Reward + SMiRL (ours)")
+    add_biped_plot(ax, df, [37, 38, 39], "Reward + ICM")
+    add_biped_plot(ax, df, [29, 30, 31], "Reward")
     ax.set_xlim(0, 2e6)
-    render_plot(ax, fig, title='Walk task: Walk Reward',
-                ylabel='r_walk', xlabel='Env Steps', outpath='file1')
+    render_plot(ax, fig, "Walk task: Walk Reward", ylabel="r_walk", xlabel="Env Steps", outpath="file1",
+                legend_loc="outside")

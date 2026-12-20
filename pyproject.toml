@@ -6,9 +6,20 @@ requires-python = ">=3.9"
 dependencies = [
     "numpy",
     "matplotlib",
-    "pandas",
+    "pandas<3",
     "seaborn",
+    "wandb",
+    "rlplot",
+    "arch==7.2.0",
+    "absl-py>=2.3.1",
+    "scipy>=1.13.1",
+    "omegaconf>=2.3.1",
 ]
 
 [dependency-groups]
-dev = []
+dev = [
+    "pytest>=8.4.2",
+]
+
+[tool.uv.sources]
+rlplot = { git = "https://github.com/mantle2048/rlplot" }
