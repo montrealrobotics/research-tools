@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from wandb_export import wide
+from wandb_export import history as fetch_history, wide
 
 
 def history():
@@ -36,3 +36,25 @@ def test_wide_refuses_runs_with_the_same_name():
     rows = pd.DataFrame({"_step": [0], "loss": [1.0]})
     with pytest.raises(ValueError, match="share a name"):
         wide([run, SimpleNamespace(name="r", id="2")], [rows, rows], ["loss"])
+
+
+class FakeRun:
+    """A finished W&B run whose history has `steps` rows."""
+    def __init__(self, steps):
+        self.id, self.state, self.summary = "abc", "finished", {"_step": steps - 1}
+        self.rows = [{"_step": s, "loss": float(s)} for s in range(steps)]
+
+    def scan_history(self, page_size):
+        return self.rows
+
+
+def test_history_reads_the_cache_of_a_finished_run(tmp_path):
+    fetch_history(FakeRun(3), tmp_path)
+    run = FakeRun(3)
+    run.rows = []  # a refetch would return nothing
+    assert len(fetch_history(run, tmp_path)) == 3
+
+
+def test_history_refetches_a_finished_run_that_logged_past_the_cache(tmp_path):
+    fetch_history(FakeRun(3), tmp_path)  # cached, then the run is resumed for one more eval
+    assert list(fetch_history(FakeRun(4), tmp_path)["_step"]) == [0, 1, 2, 3]

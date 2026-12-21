@@ -91,6 +91,9 @@ def performance_profile(scores, tau, colors=None, task_bootstrap=False, xlabel=r
         plot_utils.plot_performance_profiles(profiles, tau, performance_profile_cis=intervals, colors=colors, ax=ax,
                                              xlabel=xlabel, ylabel=ylabel, alpha=0.1)
     flush_axes(ax)
+    if ax.get_legend():  # beside the plot: the bands fill the axes
+        ax.get_legend().set_loc("center left")
+        ax.get_legend().set_bbox_to_anchor((1.02, 0.5))
     if title:
         ax.set_title(title, fontsize=20)
     return fig

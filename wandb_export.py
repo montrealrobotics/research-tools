@@ -12,7 +12,8 @@ rl_plots.scores_from_csv or plot_task_changes.
 --round numbers the rows by the n-th time each run logged the first key (0, 1, 2, ...) instead of by step, so runs
 that log on different step scales (e.g. one collection round every 4,000 vs 50,000 steps) line up by round.
 
-Each run's full history is cached in <out dir>/wandb_cache/<run id>.csv, refreshed while the run is still running;
+Each run's full history is cached in <out dir>/wandb_cache/<run id>.csv, refreshed while the run is running or has
+logged past the cache;
 --refresh fetches again. The W&B key comes from WANDB_API_KEY or ~/.netrc.
 """
 import argparse
@@ -36,10 +37,13 @@ def fetch_runs(project, ids=(), groups=(), name=None):
 
 
 def history(run, cache_dir, refresh=False):
-    """A run's every logged row, cached on disk (refetched while the run is still running)."""
+    """A run's every logged row, cached on disk. Refetched while the run is running, or once it has logged past the
+    cache (a finished run resumed later, e.g. for one more eval)."""
     path = Path(cache_dir) / f"{run.id}.csv"
     if path.exists() and not refresh and run.state != "running":
-        return pd.read_csv(path)
+        cached = pd.read_csv(path)
+        if cached["_step"].max() >= run.summary.get("_step", -1):
+            return cached
     rows = pd.DataFrame(list(run.scan_history(page_size=2000)))
     rows = rows.sort_values("_step").reset_index(drop=True)
     path.parent.mkdir(parents=True, exist_ok=True)
